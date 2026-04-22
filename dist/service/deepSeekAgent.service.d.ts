@@ -29,9 +29,7 @@ export declare class DeepSeekAgentService {
      * @param options 搜索选项
      * @returns 搜索结果
      */
-    searchVectorStore(query: string, options?: {
-        k?: number;
-    }): Promise<any[]>;
+    private searchVectorStore;
     /**
      * 处理用户查询的公共方法
      * @param question 用户的查询问题

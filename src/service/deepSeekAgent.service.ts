@@ -689,8 +689,9 @@ export class DeepSeekAgentService {
 
   // 创建一个符合 LangChain Embeddings 接口的包装类
   private async createEmbeddingsInstance() {
+    console.time('[性能监控] 初始化 Embedding 模型');
     const extractor = await this.getExtractor();
-    return {
+    const instance = {
       embedDocuments: async (documents: string[]): Promise<number[][]> => {
         const result = await extractor(documents, { pooling: 'mean', normalize: true });
         return result.tolist();
@@ -700,6 +701,8 @@ export class DeepSeekAgentService {
         return result.tolist()[0];
       }
     };
+    console.timeEnd('[性能监控] 初始化 Embedding 模型');
+    return instance;
   }
   
   async getEmbeddings(texts: string[]): Promise<any> {
@@ -715,14 +718,19 @@ export class DeepSeekAgentService {
    * @param options 搜索选项
    * @returns 搜索结果
    */
-  async searchVectorStore(query: string, options: { k?: number } = {}): Promise<any[]> {
-    if (!this.vectorStore) {
-      throw new Error('Vector store not initialized');
-    }
+  private async searchVectorStore(query: string, options: { k?: number } = {}): Promise<any[]> {
+    if (!this.vectorStore) return [];
     
-    const k = options.k || 3;
-    const results = await this.vectorStore.similaritySearchWithScore(query, k);
-    return results;
+    console.time(`[性能监控] 向量检索: ${query}`);
+    try {
+      const k = options.k || 3;
+      const results = await this.vectorStore.similaritySearchWithScore(query, k);
+      console.timeEnd(`[性能监控] 向量检索: ${query}`);
+      return results;
+    } catch (error) {
+      console.timeEnd(`[性能监控] 向量检索: ${query}`);
+      throw error;
+    }
   }
   /**
    * 处理用户查询的公共方法
@@ -736,7 +744,9 @@ export class DeepSeekAgentService {
     threadId?: string,
     systemPrompt?: string
   ): Promise<any> {
-    console.log('Processing query:', question);
+    console.log(`\n[性能监控] --- 开始处理请求: ${question} ---`);
+    const startTime = Date.now();
+    
     try {
       // 确保workflow已经初始化
       if (!this.workflow) {
@@ -760,6 +770,7 @@ export class DeepSeekAgentService {
           content: question,
         });
 
+        console.time('[性能监控] LLM推理与Agent调度');
         const result = await app.invoke(
           {
             messages: messages,
@@ -768,53 +779,28 @@ export class DeepSeekAgentService {
             ? { configurable: { thread_id: String(threadId) } }
             : undefined
         );
+        console.timeEnd('[性能监控] LLM推理与Agent调度');
         console.log('Query processing completed successfully');
-        try {
-          const structured = (result as any)?.structuredResponse;
-          let finalReply =
-            structured &&
-            typeof structured === 'object' &&
-            typeof (structured as any).finalReply === 'string'
-              ? (structured as any).finalReply
-              : '';
-          if (!finalReply) {
-            const msgs = (result as any)?.messages || [];
-            // 从后往前查找，但优先避开 supervisor 产生的总结性消息
-            for (let i = msgs.length - 1; i >= 0; i--) {
-              const m = msgs[i];
-              const role = (m && (m.role || m?.kwargs?.role)) || '';
-              const name = (m && (m.name || m?.kwargs?.name)) || '';
-              const text =
-                (m && typeof m.content === 'string' && m.content) ||
-                (m?.kwargs &&
-                  typeof m.kwargs.content === 'string' &&
-                  m.kwargs.content) ||
-                '';
 
-              // 如果消息来自子智能体且有内容，则采纳
-              if (
-                text &&
-                name !== 'supervisor' &&
-                (role === 'assistant' ||
-                  role === 'ai' ||
-                  role === 'assistant:final')
-              ) {
-                finalReply = text;
-                break;
-              }
-            }
+        const totalTime = Date.now() - startTime;
+        console.log(`[性能监控] --- 请求处理完成，总耗时: ${totalTime}ms ---\n`);
 
-            // 如果还是没找到（说明全是 supervisor 的消息），才勉强使用最后一个消息
-            if (!finalReply && msgs.length > 0) {
-              const lastMsg = msgs[msgs.length - 1];
-              finalReply =
-                lastMsg?.content || lastMsg?.kwargs?.content || finalReply;
-            }
+        // --- 核心优化：精简返回结构 ---
+        const finalState = result as any;
+        const structured = finalState?.structuredResponse;
+        
+        // 预留深度思考字段（当前从最后一条消息的元数据或特定逻辑中模拟提取）
+        const reasoning = "（预留）AI 正在检索本地疫苗数据库并整合搜索结果..."; 
+
+        return {
+          success: true,
+          data: {
+            reply: structured?.finalReply || finalState.messages[finalState.messages.length - 1]?.content,
+            reasoning: reasoning, // 预留的深度思考字段
+            usage: finalState.messages[finalState.messages.length - 1]?.response_metadata?.usage || {},
+            time: totalTime
           }
-          return { ...(result as any), structuredResponse: { finalReply } };
-        } catch {
-          return result;
-        }
+        };
       } catch (workflowError) {
         // 工作流执行失败时的回退处理
         console.warn(
