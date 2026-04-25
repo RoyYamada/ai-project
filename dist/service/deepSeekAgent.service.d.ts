@@ -4,18 +4,22 @@ export declare class DeepSeekAgentService {
     private documentRepository;
     private extractor;
     private vectorStore;
+    private contextSchema;
     private simpleOutputSchema;
-    private supervisorApp;
+    private agentApp;
     private cp;
-    private createVectorSearchTool;
-    private defaultAgent;
+    private store;
     private structuredSchema;
-    private structuredAgent;
-    private workflow;
+    private createMemoryTool;
+    private createForgetTool;
+    private createVectorSearchTool;
     /**
      * 向向量存储添加单个文档
      */
     addDocumentToVectorStore(content: string, metadata: any): Promise<void>;
+    private injectFileContext;
+    private defaultAgent;
+    private structuredAgent;
     /**
      * 初始化向量存储和智能体
      */
@@ -47,6 +51,9 @@ export declare class DeepSeekAgentService {
         success: boolean;
         affected: Record<string, number>;
     }>;
+    /**
+     * 清除所有记忆（包括 Checkpointer 中的状态）
+     */
     purgeAllMemory(): Promise<{
         success: boolean;
         truncated: string[];

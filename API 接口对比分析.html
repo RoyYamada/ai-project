@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+    <title>API接口对比工具 - 项目接口覆盖率分析 (支持Excel)</title>
+    <!-- 引入 SheetJS 解析 Excel -->
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+        body {
+            font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+            background: #f0f2f5;
+            margin: 0;
+            padding: 24px 20px;
+            color: #1e293b;
+        }
+        .container {
+            max-width: 1600px;
+            margin: 0 auto;
+        }
+        .card {
+            background: white;
+            border-radius: 24px;
+            box-shadow: 0 8px 20px rgba(0,0,0,0.05);
+            padding: 24px 28px;
+            margin-bottom: 28px;
+            transition: all 0.2s;
+        }
+        h1 {
+            font-size: 1.8rem;
+            font-weight: 600;
+            margin: 0 0 8px 0;
+            background: linear-gradient(135deg, #1e3c72, #2a5298);
+            -webkit-background-clip: text;
+            background-clip: text;
+            color: transparent;
+        }
+        .sub {
+            color: #5b6e8c;
+            border-left: 3px solid #3b82f6;
+            padding-left: 14px;
+            margin: 8px 0 20px 0;
+            font-size: 0.9rem;
+        }
+        .upload-area {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 28px;
+            margin-top: 16px;
+        }
+        .upload-box {
+            flex: 1;
+            min-width: 260px;
+            background: #f8fafc;
+            border-radius: 20px;
+            padding: 20px;
+            border: 1px solid #e2e8f0;
+            transition: 0.2s;
+        }
+        .upload-box h3 {
+            font-size: 1.2rem;
+            margin-top: 0;
+            margin-bottom: 16px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .file-label {
+            display: inline-block;
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
+            padding: 10px 18px;
+            border-radius: 40px;
+            cursor: pointer;
+            font-weight: 500;
+            transition: 0.2s;
+            margin-top: 8px;
+        }
+        .file-label:hover {
+            background: #eef2ff;
+            border-color: #3b82f6;
+        }
+        input[type="file"] {
+            display: none;
+        }
+        .file-status {
+            margin-top: 14px;
+            font-size: 0.85rem;
+            color: #2c3e66;
+            background: #eef2ff;
+            padding: 8px 12px;
+            border-radius: 14px;
+            word-break: break-all;
+        }
+        .badge {
+            background: #e2e8f0;
+            border-radius: 30px;
+            padding: 4px 12px;
+            font-size: 0.75rem;
+            font-weight: 500;
+        }
+        .action-bar {
+            display: flex;
+            gap: 16px;
+            align-items: center;
+            flex-wrap: wrap;
+            margin: 20px 0 10px;
+        }
+        .btn {
+            border: none;
+            background: #1e293b;
+            color: white;
+            padding: 10px 24px;
+            border-radius: 40px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: 0.2s;
+            font-size: 0.9rem;
+        }
+        .btn-primary {
+            background: #2563eb;
+            box-shadow: 0 2px 6px rgba(37,99,235,0.2);
+        }
+        .btn-primary:hover {
+            background: #1d4ed8;
+            transform: translateY(-1px);
+        }
+        .btn-secondary {
+            background: #475569;
+        }
+        .btn-secondary:hover {
+            background: #334155;
+        }
+        .stats {
+            display: flex;
+            gap: 20px;
+            flex-wrap: wrap;
+            margin-bottom: 20px;
+        }
+        .stat-card {
+            background: #f1f5f9;
+            border-radius: 28px;
+            padding: 12px 24px;
+            text-align: center;
+        }
+        .stat-number {
+            font-size: 2rem;
+            font-weight: 700;
+            line-height: 1;
+        }
+        .stat-label {
+            font-size: 0.8rem;
+            color: #475569;
+        }
+        .search-box {
+            margin: 20px 0 16px;
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+        .search-input {
+            flex: 2;
+            min-width: 200px;
+            padding: 10px 16px;
+            border-radius: 40px;
+            border: 1px solid #cbd5e1;
+            font-size: 0.9rem;
+        }
+        .filter-buttons {
+            display: flex;
+            gap: 10px;
+        }
+        .filter-chip {
+            background: #f1f5f9;
+            border-radius: 30px;
+            padding: 6px 16px;
+            cursor: pointer;
+            font-size: 0.8rem;
+            font-weight: 500;
+            transition: 0.1s;
+        }
+        .filter-chip.active {
+            background: #2563eb;
+            color: white;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.85rem;
+            box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+        }
+        th {
+            text-align: left;
+            padding: 14px 12px;
+            background-color: #f8fafc;
+            border-bottom: 2px solid #e2e8f0;
+            position: sticky;
+            top: 0;
+            background: #f1f5f9;
+        }
+        td {
+            padding: 12px;
+            border-bottom: 1px solid #eef2ff;
+            vertical-align: top;
+        }
+        tr:hover td {
+            background-color: #fafcff;
+        }
+        .status-badge {
+            display: inline-block;
+            padding: 4px 12px;
+            border-radius: 40px;
+            font-size: 0.7rem;
+            font-weight: 600;
+        }
+        .status-exist {
+            background: #dcfce7;
+            color: #15803d;
+        }
+        .status-missing {
+            background: #fee2e2;
+            color: #b91c1c;
+        }
+        .example-path {
+            font-family: 'SF Mono', 'Fira Code', monospace;
+            font-size: 0.75rem;
+            background: #f1f5f9;
+            padding: 4px 8px;
+            border-radius: 12px;
+            display: inline-block;
+            max-width: 260px;
+            overflow-x: auto;
+            white-space: nowrap;
+        }
+        .controller-name {
+            color: #4b5563;
+            font-size: 0.7rem;
+        }
+        .progress-bar {
+            height: 6px;
+            background: #e2e8f0;
+            border-radius: 10px;
+            margin: 12px 0;
+            overflow: hidden;
+        }
+        .progress-fill {
+            width: 0%;
+            height: 100%;
+            background: #3b82f6;
+            transition: width 0.2s;
+        }
+        .log-area {
+            background: #f1f5f9;
+            border-radius: 18px;
+            padding: 10px 16px;
+            font-size: 0.75rem;
+            font-family: monospace;
+            max-height: 120px;
+            overflow-y: auto;
+            color: #334155;
+        }
+        footer {
+            text-align: center;
+            font-size: 0.7rem;
+            color: #94a3b8;
+            margin-top: 30px;
+        }
+        @media (max-width: 700px) {
+            .card { padding: 16px; }
+            th, td { font-size: 0.7rem; padding: 8px 6px; }
+        }
+        .tab-container {
+            overflow-x: auto;
+            position: relative;
+        }
+        /* 虚拟滚动样式 */
+        .viewport {
+            height: 600px;
+            overflow-y: auto;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            background: white;
+            position: relative;
+        }
+        .scroll-spacer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 1px;
+            visibility: hidden;
+        }
+        #resultTable {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+        }
+        #resultTable th, #resultTable td {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        #resultTable th:nth-child(1), #resultTable td:nth-child(1) { width: 60px; }
+        #resultTable th:nth-child(2), #resultTable td:nth-child(2) { width: 25%; }
+        #resultTable th:nth-child(3), #resultTable td:nth-child(3) { width: 25%; }
+        #resultTable th:nth-child(4), #resultTable td:nth-child(4) { width: 15%; }
+        #resultTable th:nth-child(5), #resultTable td:nth-child(5) { width: 100px; }
+        #resultTable th:nth-child(6), #resultTable td:nth-child(6) { width: auto; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="card">
+        <h1>🔍 API 接口对比分析 (Excel版)</h1>
+        <div class="sub">上传接口清单 Excel 表格 (.xlsx/.xls) + 前端项目文件夹 → 自动识别哪些接口已被调用，哪些缺失</div>
+        
+        <div class="upload-area">
+            <div class="upload-box">
+                <h3>📊 1. 接口清单 (Excel)</h3>
+                <label class="file-label">
+                    📂 上传 .xlsx 或 .xls 文件
+                    <input type="file" id="excelInput" accept=".xlsx,.xls">
+                </label>
+                <div id="excelStatus" class="file-status">未上传Excel文件</div>
+                <div class="badge" style="margin-top: 10px;">要求: 表格需包含「全路径」列 (如 /api/xxx) 和「Controller」列 (可选)</div>
+            </div>
+            <div class="upload-box">
+                <h3>📁 2. 前端项目源码</h3>
+                <label class="file-label">
+                    🗂️ 选择项目文件夹 (支持递归)
+                    <input type="file" id="folderInput" webkitdirectory directory multiple>
+                </label>
+                <div id="folderStatus" class="file-status">未选择文件夹</div>
+                <div class="badge">扫描 .js .ts .vue .jsx .tsx .html .json 等文件中的API路径</div>
+            </div>
+        </div>
+
+        <div class="action-bar">
+            <button class="btn btn-primary" id="analyzeBtn">▶ 开始对比分析</button>
+            <button class="btn btn-secondary" id="resetBtn">⟳ 重置全部</button>
+            <button class="btn btn-secondary" id="exportBtn" style="display: none; background-color: #059669;">📥 导出分析结果 (Excel)</button>
+        </div>
+        <div id="progressArea" style="display: none;">
+            <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+            <div id="scanLog" class="log-area">等待分析...</div>
+        </div>
+    </div>
+
+    <div class="card" id="resultCard" style="display: none;">
+        <div style="display: flex; justify-content: space-between; flex-wrap: wrap; align-items: baseline;">
+            <h2 style="margin: 0 0 12px 0;">📊 接口覆盖报告</h2>
+            <div class="stats" id="statsPanel"></div>
+        </div>
+        <div class="search-box">
+            <input type="text" id="searchInput" class="search-input" placeholder="🔎 按路径或Controller筛选...">
+            <div class="filter-buttons">
+                <span class="filter-chip active" data-filter="all">全部</span>
+                <span class="filter-chip" data-filter="exist">✅ 已使用</span>
+                <span class="filter-chip" data-filter="missing">❌ 未使用</span>
+            </div>
+        </div>
+        <div class="tab-container">
+            <div id="viewport" class="viewport">
+                <div id="scrollSpacer" class="scroll-spacer"></div>
+                <table id="resultTable">
+                    <thead id="tableHead">
+                        <tr><th>序号</th><th>全路径 (原始)</th><th>标准化路径</th><th>Controller</th><th>状态</th><th>匹配示例</th></tr>
+                    </thead>
+                    <tbody id="tableBody"></tbody>
+                </table>
+            </div>
+        </div>
+        <div id="noResultMsg" style="text-align: center; padding: 30px; color: #6c757d;">暂无数据</div>
+    </div>
+    <footer>说明：自动提取前端代码中字符串/模板字符串内的路径，并与接口清单（去除/api前缀后）进行正则匹配（支持路径参数 {id} 动态匹配）。<br>
+    注意：动态拼接的路径可能无法100%捕获，建议在代码中尽量使用字符串字面量或统一常量。</footer>
+</div>
+
+<script>
+    // ---------- 全局变量 ----------
+    let apiList = [];           // 存储接口对象 { originalPath, normalizedPath, controller, patternRegex, rawRow }
+    let projectFiles = [];      // 存储 { name, path, content }
+    let currentFilter = "all";
+    let currentSearch = "";
+
+    // DOM 元素
+    const excelInput = document.getElementById('excelInput');
+    const folderInput = document.getElementById('folderInput');
+    const excelStatusDiv = document.getElementById('excelStatus');
+    const folderStatusDiv = document.getElementById('folderStatus');
+    const analyzeBtn = document.getElementById('analyzeBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const resultCard = document.getElementById('resultCard');
+    const tableBody = document.getElementById('tableBody');
+    const statsPanel = document.getElementById('statsPanel');
+    const searchInput = document.getElementById('searchInput');
+    const progressArea = document.getElementById('progressArea');
+    const progressFill = document.getElementById('progressFill');
+    const scanLog = document.getElementById('scanLog');
+    const noResultMsg = document.getElementById('noResultMsg');
+    const exportBtn = document.getElementById('exportBtn');
+    const viewport = document.getElementById('viewport');
+    const scrollSpacer = document.getElementById('scrollSpacer');
+    const tableHead = document.getElementById('tableHead');
+
+    // 虚拟滚动参数
+    const ROW_HEIGHT = 48; // 预估行高
+    const VISIBLE_COUNT = 20; // 渲染数量
+    let filteredData = []; // 当前过滤后的数据
+
+    // 辅助函数: 日志
+    function addLog(msg) {
+        const p = document.createElement('div');
+        p.textContent = msg;
+        scanLog.appendChild(p);
+        scanLog.scrollTop = scanLog.scrollHeight;
+        console.log(msg);
+    }
+    function clearLog() {
+        scanLog.innerHTML = '';
+    }
+    function setProgress(percent) {
+        progressFill.style.width = `${percent}%`;
+    }
+
+    // 解析 Excel 文件，提取接口列表
+    function parseExcelDocument(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const data = new Uint8Array(e.target.result);
+                const workbook = XLSX.read(data, { type: 'array' });
+                const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+                const rows = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: "" });
+                if (!rows || rows.length < 2) {
+                    reject(new Error("Excel 表格为空或只有标题行"));
+                    return;
+                }
+                // 寻找表头行 (第一行)
+                const headerRow = rows[0];
+                let pathColIndex = -1;
+                let controllerColIndex = -1;
+                for (let i = 0; i < headerRow.length; i++) {
+                    const cell = (headerRow[i] || "").toString().trim();
+                    if (cell.includes("全路径") || cell.toLowerCase() === "path" || cell.toLowerCase() === "fullpath" || cell === "接口路径") {
+                        pathColIndex = i;
+                    }
+                    if (cell.includes("Controller") || cell.toLowerCase() === "controller") {
+                        controllerColIndex = i;
+                    }
+                }
+                if (pathColIndex === -1) {
+                    reject(new Error("未找到「全路径」列，请确保表格包含该列（如 '全路径' 或 'path'）"));
+                    return;
+                }
+                const interfaces = [];
+                for (let i = 1; i < rows.length; i++) {
+                    const row = rows[i];
+                    if (!row || row.length === 0) continue;
+                    let fullPath = row[pathColIndex] ? row[pathColIndex].toString().trim() : "";
+                    if (!fullPath) continue;
+                    // 支持可能没有 /api 前缀的情况，但文档建议有 /api
+                    if (!fullPath.startsWith('/')) fullPath = '/' + fullPath;
+                    // 标准化：去掉 /api 前缀
+                    let normalized = fullPath.replace(/^\/api/, '');
+                    if (!normalized.startsWith('/')) normalized = '/' + normalized;
+                    // 处理路径参数 {xxx} -> 正则
+                    let regexPattern = normalized.replace(/\/{([^}]+)}/g, '/([^/]+)').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    regexPattern = '^' + regexPattern + '(/.*)?$';
+                    let regex;
+                    try {
+                        regex = new RegExp(regexPattern);
+                    } catch (err) {
+                        regex = new RegExp('^' + regexPattern.replace(/\\$$$\^\/$$\+\\$/g, '[^/]+') + '$');
+                    }
+                    let controller = (controllerColIndex !== -1 && row[controllerColIndex]) ? row[controllerColIndex].toString().trim() : '';
+                    interfaces.push({
+                        originalPath: fullPath,
+                        normalizedPath: normalized,
+                        controller: controller,
+                        regex: regex,
+                        rawPathPattern: normalized
+                    });
+                }
+                if (interfaces.length === 0) reject(new Error("未从Excel中解析到有效接口，请检查「全路径」列是否有数据"));
+                else resolve(interfaces);
+            };
+            reader.onerror = () => reject(new Error("读取Excel文件失败"));
+            reader.readAsArrayBuffer(file);
+        });
+    }
+
+    // 递归读取文件夹内所有支持的文件 (text-based)
+    async function readProjectFiles(files) {
+        const supportedExt = ['.js', '.ts', '.vue', '.jsx', '.tsx', '.html', '.htm', '.json', '.svelte', '.php', '.go', '.py', '.java', '.rb']; // 扩展尽量全
+        const fileList = [];
+        for (let i = 0; i < files.length; i++) {
+            const file = files[i];
+            const ext = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
+            if (supportedExt.includes(ext) && file.size < 2 * 1024 * 1024) { // 小于2MB
+                const content = await readFileContent(file);
+                if (content) {
+                    fileList.push({
+                        name: file.webkitRelativePath || file.name,
+                        path: file.webkitRelativePath || file.name,
+                        content: content
+                    });
+                }
+            }
+        }
+        return fileList;
+    }
+
+    function readFileContent(file) {
+        return new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onload = (e) => resolve(e.target.result);
+            reader.onerror = () => resolve(null);
+            reader.readAsText(file, "UTF-8");
+        });
+    }
+
+    // 从文件内容中提取所有可能的API路径字符串 (支持字符串字面量，模板字符串静态部分)
+    function extractApiPathsFromContent(content) {
+        const paths = new Set();
+        // 1. 匹配单引号/双引号/反引号 内的 以/开头的字符串，但避免匹配http:// 等
+        const regexLiteral = /['"`](\/(?:[^'"`\s?<>#]*))['"`]/g;
+        let match;
+        while ((match = regexLiteral.exec(content)) !== null) {
+            let path = match[1];
+            if (path && !path.startsWith('//') && !path.includes('://')) {
+                // 去除query部分 ?后面的
+                if (path.includes('?')) path = path.split('?')[0];
+                paths.add(path);
+            }
+        }
+        // 2. 匹配模板字符串内 没有表达式的情况已经包括; 另外可能拼接但可捕捉静态前缀
+        const regexTemplateStatic = /`(\/(?:[^`$\\]|\\.)*?)`/g;
+        while ((match = regexTemplateStatic.exec(content)) !== null) {
+            let path = match[1];
+            if (path && !path.includes('${')) {
+                if (path.includes('?')) path = path.split('?')[0];
+                paths.add(path);
+            }
+        }
+        // 3. 匹配 axios/fetch 调用中的参数路径: 例如 .get('/user/list')
+        const regexCall = /(?:get|post|put|delete|patch|request)\s*\(\s*['"`]([^'"`]+)['"`]/gi;
+        while ((match = regexCall.exec(content)) !== null) {
+            let path = match[1];
+            if (path.startsWith('/') && !path.includes('://')) {
+                if (path.includes('?')) path = path.split('?')[0];
+                paths.add(path);
+            }
+        }
+        return Array.from(paths);
+    }
+
+    // 匹配某个接口是否被项目调用
+    function matchApiWithExtractedPaths(api, extractedPaths) {
+        for (let rawPath of extractedPaths) {
+            let comparePath = rawPath;
+            // 如果前端路径包含/api前缀，则去除/api前缀做标准化
+            if (comparePath.startsWith('/api/')) {
+                comparePath = comparePath.substring(4);
+                if (!comparePath.startsWith('/')) comparePath = '/' + comparePath;
+            }
+            // 尝试原始路径匹配正则 (支持参数)
+            if (api.regex.test(comparePath)) return true;
+        }
+        return false;
+    }
+
+    // 找到匹配的示例片段
+    function findMatchExample(api, extractedPathsMap) {
+        // extractedPathsMap: Map<path, {file, snippet}>
+        for (let [rawPath, info] of extractedPathsMap.entries()) {
+            let comparePath = rawPath;
+            if (comparePath.startsWith('/api/')) comparePath = comparePath.substring(4);
+            if (!comparePath.startsWith('/')) comparePath = '/' + comparePath;
+            if (api.regex.test(comparePath)) {
+                return `${info.file} → ${rawPath}`;
+            }
+        }
+        return null;
+    }
+
+    // 核心分析
+    async function runAnalysis() {
+        if (!apiList.length) {
+            alert("请先上传有效的Excel接口清单 (.xlsx)");
+            return;
+        }
+        if (!projectFiles.length) {
+            alert("请先选择前端项目文件夹 (包含源码文件)");
+            return;
+        }
+        resultCard.style.display = "none";
+        progressArea.style.display = "block";
+        clearLog();
+        setProgress(0);
+        addLog(`📄 接口总数: ${apiList.length}`);
+        addLog(`📁 扫描项目文件: ${projectFiles.length} 个代码文件`);
+
+        // 第一步：提取所有文件中的路径及上下文
+        let allExtracted = []; // {file, path}
+        let fileProgress = 0;
+        for (let idx = 0; idx < projectFiles.length; idx++) {
+            const file = projectFiles[idx];
+            const paths = extractApiPathsFromContent(file.content);
+            for (let p of paths) {
+                allExtracted.push({ file: file.name, path: p });
+            }
+            fileProgress = ((idx + 1) / projectFiles.length) * 40;
+            setProgress(fileProgress);
+            if (idx % 20 === 0) addLog(`📌 已提取 ${idx+1}/${projectFiles.length} 个文件，累计路径条目 ${allExtracted.length}`);
+        }
+        addLog(`✅ 提取到 ${allExtracted.length} 个候选API路径（去重前）`);
+        
+        // 去重并按文件保留首个示例
+        const uniquePathMap = new Map(); // path -> {file, path}
+        for (let item of allExtracted) {
+            if (!uniquePathMap.has(item.path)) {
+                uniquePathMap.set(item.path, { file: item.file, path: item.path });
+            }
+        }
+        const extractedUnique = Array.from(uniquePathMap.values());
+        addLog(`📊 去重后唯一路径数: ${extractedUnique.length}`);
+        setProgress(50);
+        
+        // 构建映射便于快速匹配示例
+        const pathToExampleMap = new Map();
+        for (let ex of extractedUnique) {
+            pathToExampleMap.set(ex.path, { file: ex.file, rawPath: ex.path });
+        }
+        
+        // 匹配每个接口
+        let existCount = 0;
+        const resultMap = new Map(); // normalizedPath -> {exists, example}
+        for (let api of apiList) {
+            let matched = false;
+            let example = null;
+            for (let [candidatePath, info] of pathToExampleMap.entries()) {
+                let compare = candidatePath;
+                if (compare.startsWith('/api/')) compare = compare.substring(4);
+                if (!compare.startsWith('/')) compare = '/' + compare;
+                if (api.regex.test(compare)) {
+                    matched = true;
+                    example = `${info.file} → ${candidatePath}`;
+                    break;
+                }
+            }
+            if (matched) existCount++;
+            resultMap.set(api.normalizedPath, { exists: matched, example: example || '', original: api });
+        }
+        setProgress(90);
+        addLog(`🎯 匹配完成: 已使用接口 ${existCount} / ${apiList.length}，缺失 ${apiList.length - existCount}`);
+        
+        // 构建最终展示列表
+        window.fullApiData = apiList.map((api, idx) => {
+            const record = resultMap.get(api.normalizedPath);
+            return {
+                idx: idx + 1,
+                originalPath: api.originalPath,
+                normalizedPath: api.normalizedPath,
+                controller: api.controller,
+                exists: record ? record.exists : false,
+                example: record ? (record.example || '—') : '—'
+            };
+        });
+        setProgress(100);
+        setTimeout(() => {
+            progressArea.style.display = "none";
+            exportBtn.style.display = "inline-block";
+            renderTableAndStats();
+            resultCard.style.display = "block";
+        }, 200);
+    }
+
+    // 虚拟滚动渲染逻辑
+    function renderVirtualRows() {
+        const scrollTop = viewport.scrollTop;
+        const startIndex = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT));
+        const endIndex = Math.min(filteredData.length, startIndex + VISIBLE_COUNT);
+
+        const visibleItems = filteredData.slice(startIndex, endIndex);
+        
+        // 使用一个占位行来控制高度
+        const topPadding = startIndex * ROW_HEIGHT;
+        const bottomPadding = (filteredData.length - endIndex) * ROW_HEIGHT;
+
+        tableBody.innerHTML = `
+            <tr style="height: ${topPadding}px"><td colspan="6" style="padding:0;border:0;"></td></tr>
+            ${visibleItems.map(item => `
+                <tr style="height: ${ROW_HEIGHT}px">
+                    <td>${item.idx}</td>
+                    <td style="font-family: monospace; font-size:0.8rem;" title="${escapeHtml(item.originalPath)}">${escapeHtml(item.originalPath)}</td>
+                    <td style="font-family: monospace;" title="${escapeHtml(item.normalizedPath)}">${escapeHtml(item.normalizedPath)}</td>
+                    <td class="controller-name" title="${escapeHtml(item.controller || '-')}">${escapeHtml(item.controller || '-')}</td>
+                    <td><span class="status-badge ${item.exists ? 'status-exist' : 'status-missing'}">${item.exists ? '✅ 已使用' : '❌ 未使用'}</span></td>
+                    <td>${item.example !== '—' ? `<span class="example-path" title="${escapeHtml(item.example)}">${escapeHtml(item.example.length > 70 ? item.example.substring(0,70)+'…' : item.example)}</span>` : '—'}</td>
+                </tr>
+            `).join('')}
+            <tr style="height: ${bottomPadding}px"><td colspan="6" style="padding:0;border:0;"></td></tr>
+        `;
+    }
+
+    function handleScroll() {
+        requestAnimationFrame(renderVirtualRows);
+    }
+
+    function renderTableAndStats() {
+        if (!window.fullApiData) return;
+        filteredData = window.fullApiData.filter(item => {
+            const matchSearch = currentSearch === '' || 
+                item.originalPath.toLowerCase().includes(currentSearch.toLowerCase()) ||
+                item.controller.toLowerCase().includes(currentSearch.toLowerCase()) ||
+                item.normalizedPath.toLowerCase().includes(currentSearch.toLowerCase());
+            if (currentFilter === 'exist') return matchSearch && item.exists === true;
+            if (currentFilter === 'missing') return matchSearch && item.exists === false;
+            return matchSearch;
+        });
+        
+        const total = window.fullApiData.length;
+        const existTotal = window.fullApiData.filter(i => i.exists).length;
+        const missingTotal = total - existTotal;
+        statsPanel.innerHTML = `
+            <div class="stat-card"><div class="stat-number">${total}</div><div class="stat-label">接口总数</div></div>
+            <div class="stat-card"><div class="stat-number" style="color:#15803d;">${existTotal}</div><div class="stat-label">✅ 已覆盖</div></div>
+            <div class="stat-card"><div class="stat-number" style="color:#b91c1c;">${missingTotal}</div><div class="stat-label">❌ 未使用</div></div>
+            <div class="stat-card"><div class="stat-number">${Math.round((existTotal/total)*100)}%</div><div class="stat-label">覆盖率</div></div>
+        `;
+        
+        if (filteredData.length === 0) {
+            tableBody.innerHTML = '';
+            scrollSpacer.style.height = '0px';
+            noResultMsg.style.display = 'block';
+            viewport.style.display = 'none';
+            return;
+        }
+        noResultMsg.style.display = 'none';
+        viewport.style.display = 'block';
+        
+        // 设置总高度以便滚动
+        const totalHeight = filteredData.length * ROW_HEIGHT;
+        scrollSpacer.style.height = `${totalHeight}px`;
+        
+        // 重置滚动位置到顶部 (如果是新的搜索/过滤)
+        viewport.scrollTop = 0;
+        renderVirtualRows();
+    }
+
+    // 导出 Excel 结果
+    function exportResults() {
+        if (!filteredData || filteredData.length === 0) {
+            alert("暂无数据可导出");
+            return;
+        }
+        
+        const exportData = filteredData.map(item => ({
+            "序号": item.idx,
+            "全路径 (原始)": item.originalPath,
+            "标准化路径": item.normalizedPath,
+            "Controller": item.controller,
+            "状态": item.exists ? "已使用" : "未使用",
+            "匹配示例": item.example
+        }));
+        
+        const worksheet = XLSX.utils.json_to_sheet(exportData);
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(workbook, worksheet, "接口覆盖报告");
+        
+        // 自动调整列宽
+        const wscols = [
+            {wch: 6},  // 序号
+            {wch: 40}, // 原始路径
+            {wch: 40}, // 标准化路径
+            {wch: 25}, // Controller
+            {wch: 12}, // 状态
+            {wch: 60}  // 匹配示例
+        ];
+        worksheet['!cols'] = wscols;
+        
+        const date = new Date().toISOString().slice(0, 10);
+        XLSX.writeFile(workbook, `API接口分析结果_${date}.xlsx`);
+    }
+
+    function escapeHtml(str) { if(!str) return ''; return str.replace(/[&<>]/g, function(m){if(m==='&') return '&amp;'; if(m==='<') return '&lt;'; if(m==='>') return '&gt;'; return m;}); }
+
+    // 事件绑定
+    excelInput.addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        excelStatusDiv.innerHTML = `📊 已选择: ${file.name} <br> 解析中...`;
+        try {
+            const interfaces = await parseExcelDocument(file);
+            apiList = interfaces;
+            excelStatusDiv.innerHTML = `✅ 解析成功 | 接口数量: ${apiList.length}<br>示例: ${apiList[0]?.originalPath || ''}`;
+        } catch (err) {
+            excelStatusDiv.innerHTML = `❌ 解析失败: ${err.message}`;
+            apiList = [];
+        }
+    });
+
+    folderInput.addEventListener('change', async (e) => {
+        const files = Array.from(e.target.files);
+        if (!files.length) return;
+        folderStatusDiv.innerHTML = `📁 已选择 ${files.length} 个文件，正在读取内容...`;
+        try {
+            const fileObjs = await readProjectFiles(files);
+            projectFiles = fileObjs;
+            folderStatusDiv.innerHTML = `✅ 已加载 ${projectFiles.length} 个可分析文件 (js/ts/vue等)`;
+        } catch (err) {
+            folderStatusDiv.innerHTML = `❌ 读取失败: ${err.message}`;
+            projectFiles = [];
+        }
+    });
+
+    analyzeBtn.addEventListener('click', () => {
+        if (apiList.length === 0) {
+            alert("请先上传有效的Excel接口清单 (.xlsx)");
+            return;
+        }
+        if (projectFiles.length === 0) {
+            alert("请先选择前端项目文件夹（至少包含一个代码文件）");
+            return;
+        }
+        runAnalysis();
+    });
+
+    resetBtn.addEventListener('click', () => {
+        apiList = [];
+        projectFiles = [];
+        window.fullApiData = null;
+        excelInput.value = '';
+        folderInput.value = '';
+        exportBtn.style.display = 'none';
+        excelStatusDiv.innerHTML = '未上传Excel文件';
+        folderStatusDiv.innerHTML = '未选择文件夹';
+        resultCard.style.display = 'none';
+        progressArea.style.display = 'none';
+        clearLog();
+        currentFilter = 'all';
+        currentSearch = '';
+        searchInput.value = '';
+        filteredData = [];
+        document.querySelectorAll('.filter-chip').forEach(chip => chip.classList.remove('active'));
+        document.querySelector('.filter-chip[data-filter="all"]')?.classList.add('active');
+    });
+
+    viewport.addEventListener('scroll', handleScroll);
+    exportBtn.addEventListener('click', exportResults);
+
+    searchInput.addEventListener('input', (e) => {
+        currentSearch = e.target.value;
+        renderTableAndStats();
+    });
+    document.querySelectorAll('.filter-chip').forEach(chip => {
+        chip.addEventListener('click', () => {
+            document.querySelectorAll('.filter-chip').forEach(c => c.classList.remove('active'));
+            chip.classList.add('active');
+            currentFilter = chip.getAttribute('data-filter');
+            renderTableAndStats();
+        });
+    });
+</script>
+</body>
+</html>

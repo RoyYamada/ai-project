@@ -25,7 +25,7 @@ export class DeepSeekController {
         ? `${String(uid || this.ctx.ip || 'guest')}:${String(body.sessionId)}`
         : String(uid || this.ctx.ip || Date.now());
       const result = await this.deepSeekAgentService.processQuery(
-        body.question,
+        body.question,   
         threadId,
         body.systemPrompt
       );
@@ -102,7 +102,7 @@ export class DeepSeekController {
   @Post('/purge-all')
   async purgeAll() {
     const result = await this.deepSeekAgentService.purgeAllMemory();
-    return { success: result.success, truncated: result.truncated };
+    return  { success: result.success, truncated: result.truncated };;
   }
 
   /**

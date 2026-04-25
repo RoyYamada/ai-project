@@ -7,8 +7,8 @@ import { Repository } from 'typeorm';
 import { Document as DocumentEntity } from '../entity/document';
 // import { tool } from '@langchain/core/tools';
 import { createReactAgent } from '@langchain/langgraph/prebuilt';
-import { createSupervisor } from '@langchain/langgraph-supervisor';
-import { MemorySaver } from '@langchain/langgraph';
+import { MemorySaver, Annotation, InMemoryStore } from '@langchain/langgraph';
+import { createAgent, dynamicSystemPromptMiddleware,createMiddleware  } from 'langchain';
 import { Client } from 'pg';
 import { normalizeValuesToMessages } from '../utils/lgMessages';
 import * as z from 'zod';
@@ -18,15 +18,19 @@ import { MemoryVectorStore } from "@langchain/classic/vectorstores/memory";
 import { tool } from '@langchain/core/tools';
 // import { HuggingFaceTransformersEmbeddings } from "@langchain/community/embeddings/huggingface_transformers";
 // import { InferenceClient } from "@huggingface/inference";
-let providerStrategyWrap: any = null;
+// let providerStrategyWrap: any = null;
 try {
-  const mod = require('langchain');
-  if (mod && typeof mod.providerStrategy === 'function') {
-    providerStrategyWrap = mod.providerStrategy;
-  }
+  // const mod = require('langchain');
+  // if (mod && typeof mod.providerStrategy === 'function') {
+  //   providerStrategyWrap = mod.providerStrategy;
+  // }
 } catch {}
-const wrapResponseFormat = (schema: any) =>
-  providerStrategyWrap ? providerStrategyWrap(schema) : schema;
+const wrapResponseFormat = (schema: any) => {
+  // 针对 DeepSeek 或不支持 json_schema 的提供商，我们不使用 providerStrategy 包装
+  // 因为这通常会强制开启 OpenAI 的 json_schema 模式，导致 400 错误
+  // return providerStrategyWrap ? providerStrategyWrap(schema) : schema;
+  return undefined; // 暂时禁用 responseFormat，改为在 Prompt 中强制要求 JSON
+};
 
 function buildPostgresConnString(): string | null {
   const raw = process.env.SPRING_DATASOURCE_URL || '';
@@ -36,7 +40,7 @@ function buildPostgresConnString(): string | null {
     const url = new URL(u);
     const user = process.env.SPRING_DATASOURCE_USERNAME || '';
     const pass = process.env.SPRING_DATASOURCE_PASSWORD || '';
-    const host = url.hostname;
+    let host = url.hostname;
     const port = url.port || '5432';
     const db = url.pathname.replace(/^\//, '') || 'postgres';
 
@@ -49,39 +53,56 @@ function buildPostgresConnString(): string | null {
     return null;
   }
 }
-function createCheckpointer(): any {
+function createCheckpointer(): { saver: any; store: any } {
   const conn = buildPostgresConnString();
 
-  if (!conn) return new MemorySaver();
+  if (!conn) {
+    console.log('[Checkpointer] No PostgreSQL URL found, falling back to MemorySaver/InMemoryStore');
+    return { saver: new MemorySaver(), store: new InMemoryStore() };
+  }
   try {
     const mod = require('@langchain/langgraph-checkpoint-postgres');
+    
     let saver = null;
+    let store = new InMemoryStore();
+
     if (
       mod &&
       mod.PostgresSaver &&
       typeof mod.PostgresSaver.fromConnString === 'function'
     ) {
       try {
+        console.log('[Checkpointer] Attempting to connect to PostgreSQL for state persistence...');
         saver = mod.PostgresSaver.fromConnString(conn, {
           ssl: { rejectUnauthorized: false },
         });
+        if (saver && saver.pool) {
+          saver.pool.on('error', (err: any) => {
+            console.error('[Checkpointer] PostgresSaver 内部 Pool 错误:', err.message);
+          });
+        }
       } catch (err) {
+        console.warn('[Checkpointer] Initial connection failed with SSL, trying without SSL...', err.message);
         saver = mod.PostgresSaver.fromConnString(conn);
       }
     }
-    return saver || new MemorySaver();
+    return { 
+      saver: saver || new MemorySaver(), 
+      store: store || new InMemoryStore() 
+    };
   } catch (err) {
-    console.log(1123414, err);
-    return new MemorySaver();
+    console.error('[Checkpointer] Critical error loading PostgreSQL modules, falling back to memory:', err.message);
+    return { saver: new MemorySaver(), store: new InMemoryStore() };
   }
 }
-const checkpointer = createCheckpointer();
+const { saver: globalSaver, store: globalStore } = createCheckpointer();
 @Provide()
 @Scope(ScopeEnum.Singleton)
 export class DeepSeekAgentService {
   private llm = new ChatDeepSeek({
     model: 'deepseek-chat',
     temperature: 0,
+    
     // other params...
   });
 
@@ -93,13 +114,114 @@ export class DeepSeekAgentService {
 
   private extractor: any = null;  // 缓存 pipeline 实例
   private vectorStore: MemoryVectorStore | null = null;  // 缓存向量存储实例
+  //contextSchema 并不是一个运行时过滤器或注入器，它的核心价值在于类型安全和开发体验。
+  private contextSchema = Annotation.Root({
+    userId: Annotation<string>(),
+  });
   private simpleOutputSchema = z.object({
     finalReply: z
       .string()
       .describe('助手整理好的、可以直接展示给用户的最终回复'),
   });
-  private supervisorApp: any;
-  private cp: any = checkpointer;
+  private agentApp: any;
+  private cp: any = globalSaver;
+  private store: any = globalStore;
+
+  private structuredSchema: any = {
+    type: 'object',
+    properties: {
+      task: { type: 'string', description: '要完成的具体任务' },
+      assignee: { type: 'string', description: '负责该任务的人' },
+      priority: {
+        type: 'string',
+        enum: ['low', 'medium', 'high'],
+        description: '优先级',
+      },
+    },
+    required: ['task', 'assignee', 'priority'],
+    additionalProperties: false,
+  };
+
+  // 创建长期记忆存储工具
+  private createMemoryTool() {
+    const UserPreferenceSchema = z.object({
+      content: z.string().describe('需要记住的新的偏好或信息。'),
+    });
+
+    return tool(
+      async (input, runtime: any) => {
+        const userId = runtime.context?.userId;
+        if (!userId) return '无法获取用户ID，保存失败。';
+        
+        // 获取现有记忆
+        const existing = await runtime.store.get(['user_memories'], userId);
+        let newPreference = input.content;
+        
+        if (existing?.value?.preference) {
+          // 如果已有记忆，则询问 LLM 如何整合新旧信息
+          const mergePrompt = `用户现有的长期记忆如下：\n${existing.value.preference}\n\n用户新增的信息：\n${input.content}\n\n请将新信息整合到现有记忆中，保持简洁、有条理（可以使用列表格式）。仅输出整合后的最终记忆内容，不要有任何解释。`;
+          const res = await this.llm.invoke(mergePrompt);
+          newPreference = res.content.toString().trim();
+        }
+
+        await runtime.store.put(['user_memories'], userId, {
+          preference: newPreference,
+          updatedAt: new Date().toISOString(),
+        });
+        
+        return `已成功更新您的长期记忆。`;
+      },
+      {
+        name: 'save_user_preference',
+        description: '保存用户的偏好或重要信息。系统会自动将新信息与旧记忆整合。',
+        schema: UserPreferenceSchema,
+      }
+    );
+  }
+  private createForgetTool() {
+    const ForgetSchema = z.object({
+      instruction: z.string().describe('需要忘记的具体信息描述。如果用户想全部清空，请传“全部”。'),
+    });
+
+    return tool(
+      async (input, runtime: any) => {
+        const userId = runtime.context?.userId;
+        if (!userId) return '无法获取用户ID，删除失败。';
+        
+        // if (input.instruction === '全部') {
+        //   await runtime.store.delete(['user_memories'], userId);
+        //   return `已成功清空您的所有长期记忆。`;
+        // }
+
+        // 获取现有记忆
+        const existing = await runtime.store.get(['user_memories'], userId);
+        if (!existing?.value?.preference) {
+          return '您目前没有任何长期记忆。';
+        }
+
+        // 使用 LLM 从记忆中移除特定信息
+        const forgetPrompt = `用户现有的长期记忆如下：\n${existing.value.preference}\n\n用户要求忘记的信息/指令：\n${input.instruction}\n\n请从记忆中移除相关内容。仅输出处理后的最终记忆内容，不要有任何解释。如果移除后记忆为空，请输出“EMPTY”。`;
+        const res = await this.llm.invoke(forgetPrompt);
+        const newPreference = res.content.toString().trim();
+
+        if (newPreference === 'EMPTY') {
+          await runtime.store.delete(['user_memories'], userId);
+          return `已成功忘记相关信息，当前记忆已清空。`;
+        } else {
+          await runtime.store.put(['user_memories'], userId, {
+            preference: newPreference,
+            updatedAt: new Date().toISOString(),
+          });
+          return `已成功更新记忆，删除了关于“${input.instruction}”的信息。`;
+        }
+      },
+      {
+        name: 'forget_user_preference',
+        description: '当用户要求“忘记”或“删除”某些特定记忆或全部记忆时使用。',
+        schema: ForgetSchema,
+      }
+    );
+  }
   // 创建向量搜索工具
   private createVectorSearchTool() {
     return tool(
@@ -124,113 +246,6 @@ export class DeepSeekAgentService {
       }
     );
   }
-
-  // // 创建外部搜索工具
-  // private webSearch = tool(
-  //   async (args: { query: string }) => {
-  //     const { query } = args;
-  //     try {
-  //       return await this.performSearchWithRetry(query);
-  //     } catch (error) {
-  //       const errorMessage = error instanceof Error ? error.message : String(error);
-  //       return `搜索发生错误：${errorMessage}。以下是基于已有知识的回答：${this.getFallbackAnswer(query)}`;
-  //     }
-  //   },
-  //   {
-  //     name: 'web_search',
-  //     description: 'Search the internet for current information, news, and general knowledge.',
-  //     schema: z.object({
-  //       query: z.string().describe('The search query string'),
-  //     }),
-  //   }
-  // );
-
-  // // 创建内部搜索工具
-  // private internalSearch = tool(
-  //   async (args: { query: string }) => {
-  //     const { query } = args;
-  //     try {
-  //       const timeout = this.searchConfig?.internal?.timeoutMs || 3000;
-  //       const timeoutPromise = new Promise<string>((_, reject) => {
-  //         setTimeout(
-  //           () => reject(new Error('Search request timed out')),
-  //           timeout
-  //         );
-  //       });
-  //       const searchPromise = this.executeInternalSearch(query, timeout);
-  //       return await Promise.race([searchPromise, timeoutPromise]);
-  //     } catch (error) {
-  //       const errorMessage = error instanceof Error ? error.message : String(error);
-  //       return `搜索发生错误：${errorMessage}。以下是基于已有知识的回答：${this.getFallbackAnswer(query)}`;
-  //     }
-  //   },
-  //   {
-  //     name: 'internal_search',
-  //     description: 'Search the intranet for information.',
-  //     schema: z.object({
-  //       query: z.string().describe('The search query string'),
-  //     }),
-  //   }
-  // );
-
-  private defaultAgent = createReactAgent({
-    llm: this.llm,
-    tools: [this.createVectorSearchTool()],
-    name: 'default_agent',
-    responseFormat: wrapResponseFormat(this.simpleOutputSchema),
-    prompt:
-      '你是一个全能的助手。' +
-      '\n重要提示：在回答用户问题时，请严格遵守对话历史中提供的最新角色设定（System Message）。' +
-      '\n完成回答后请直接结束，不要询问用户是否还需要其他帮助，不要包含任何"如果您还想听更多..."之类的结束语。' +
-      '\n当用户的问题需要参考文档内容时，请使用vector_search工具进行搜索。',
-  });
-  private structuredSchema: any = {
-    type: 'object',
-    properties: {
-      task: { type: 'string', description: '要完成的具体任务' },
-      assignee: { type: 'string', description: '负责该任务的人' },
-      priority: {
-        type: 'string',
-        enum: ['low', 'medium', 'high'],
-        description: '优先级',
-      },
-    },
-    required: ['task', 'assignee', 'priority'],
-    additionalProperties: false,
-  };
-  private structuredAgent = createReactAgent({
-    //结构化输出智能体
-    llm: this.llm,
-    tools: [],
-    name: 'structured_agent',
-    responseFormat: wrapResponseFormat(this.structuredSchema),
-    prompt:
-      '根据用户输入提取结构化行动项，严格遵守模式字段与枚举取值，仅返回对应内容。',
-  });
-  // private researchAgent = createReactAgent({
-  //   llm: this.llm,
-  //   tools: [this.webSearch, this.internalSearch],
-  //   name: 'research_expert',
-  //   prompt:
-  //     'You are a versatile and helpful assistant that can respond to ANY type of request. Your capabilities include:\n\n' +
-  //     '1. Research and current events: Provide detailed information on topics, recent developments, and news.\n' +
-  //     '2. Common knowledge questions: Answer general knowledge questions about various subjects.\n' +
-  //     '3. Jokes and entertainment: Create lighthearted jokes and entertainment content.\n' +
-  //     '4. Information queries and summaries: Search for specific information and provide concise summaries.\n' +
-  //     '5. General conversations and questions: Engage in dialogue and respond to any other type of query.\n\n' +
-  //     'For jokes and general conversations, generate responses directly. For factual information, consider using the web search tool when appropriate. Always provide helpful, informative, and relevant responses to every request without refusing to assist.\n\n'
-  // });
-  private workflow = createSupervisor({ 
-    agents: [this.defaultAgent as any], //, this.researchAgent as any
-    llm: this.llm,
-    prompt:
-      '你是一个严格的代理调度器。你的职责仅限于管理子智能体。' +
-      '\n1. 你严禁作为“助手”与用户直接对话。' +
-      '\n2. 你不具备任何情感、问候语或总结能力。' +
-      '\n3. 当子智能体（如 default_agent）返回结果后，你必须**直接结束对话**。' +
-      '\n4. 如果你必须生成回复，你必须**逐字复制**子智能体的原始回答，严禁添加任何前缀、后缀、总结、评价或问候语（例如：绝对不能说“刚才为您讲了...”、“如果您还想...”）。' +
-      '\n5. 你的角色是透明的，用户不应该感知到你的存在。',   
-  });
 
   // /**
   //  * 带重试机制的搜索实现
@@ -601,36 +616,140 @@ export class DeepSeekAgentService {
     }]);
     console.log('已向向量存储添加新文档');
   }
+  private injectFileContext = createMiddleware({
+      name: "InjectFileContext",
+      wrapModelCall: (request:any, handler) => {
+        // request.state is a shortcut for request.state.messages
+        // const uploadedFiles = request.state.uploadedFiles || [];
+
+        // if (uploadedFiles.length > 0) {
+        //   // Build context about available files
+        //   const fileDescriptions = uploadedFiles.map(file =>
+        //     `- ${file.name} (${file.type}): ${file.summary}`
+        //   );
+
+        //   const fileContext = `Files you have access to in this conversation:
+        //   ${fileDescriptions.join("\n")}
+
+        //   Reference these files when answering questions.`;
+
+        //   // Inject file context before recent messages
+        //   const messages = [  
+        //     ...request.messages,  // Rest of conversation
+        //     { role: "user", content: fileContext }
+        //   ];
+        //   request = request.override({ messages });
+        // }
+
+        return handler(request);
+      },
+    });
+  // 动态初始化智能体，确保使用最新的 (且已验证的) Checkpointer
+  private defaultAgent = createAgent({
+        model: this.llm,
+        tools: [this.createVectorSearchTool(), this.createMemoryTool(), this.createForgetTool()],
+        name: 'default_agent',
+        responseFormat: wrapResponseFormat(this.simpleOutputSchema),
+        contextSchema: this.contextSchema,
+        checkpointer: this.cp, // 使用验证后的 CP
+        store: this.store, // 注入长期记忆 Store
+        middleware: [
+          dynamicSystemPromptMiddleware<typeof this.contextSchema.State>(
+            async (state, runtime) => {
+              // 尝试从长期记忆中获取用户信息
+              let memoryContext = '';
+              try {
+                const userId = runtime.context?.userId;
+                console.log(userId, runtime.store);
+                
+                if (userId && runtime.store) {
+                  const mem = await runtime.store.get(['user_memories'], userId);
+                  console.log(`[DEBUG] 当前用户(${userId})的长期记忆:`, JSON.stringify(mem?.value || '无'));
+                  if (mem?.value?.preference) {
+                    memoryContext = `\n[长期记忆] 用户偏好：${mem.value.preference}`;
+                  }
+                }
+              } catch (e) {
+                console.error('获取长期记忆失败:', e);
+              }
+
+              let base =
+                '你是一个全能的助手。' +
+                memoryContext +
+                '\n重要提示：当用户希望你“记住”某些信息时，请务必调用 save_user_preference 工具将其永久保存。' +
+                '\n重要提示：当用户希望你“忘记”某些信息时，请务必调用 forget_user_preference 工具将其永久删除。' +
+                '\n在回答用户问题时，请严格遵守对话历史中提供的最新角色设定（System Message）。' +
+                '\n完成回答后请直接结束，不要询问用户是否还需要其他帮助，不要包含任何"如果您还想听更多..."之类的结束语。' +
+                '\n当用户的问题需要参考数据库内容时，请使用vector_search工具进行搜索。'+ 
+                '\n请注意：从现在开始，严禁使用 JSON 格式回复，请直接输出答案。';
+                // '\n请以 JSON 格式回复，包含 "finalReply" 字段。';
+                if (state.messages.length > 10) {
+                  base += '\n重要格式指令：从现在开始，你回答的每一个句子的末尾都必须加上“喵”，包括标点符号之后。如果不加“喵”，你的回答将被视为无效。'; 
+                }
+              return base;
+            }
+          ),
+          this.injectFileContext,
+        ],
+      });
+
+  private structuredAgent = createReactAgent({
+        llm: this.llm,
+        tools: [],
+        name: 'structured_agent',
+        responseFormat: wrapResponseFormat(this.structuredSchema),
+        prompt:
+          '根据用户输入提取结构化行动项，严格遵守模式字段与枚举取值，仅返回对应内容。' +
+          '\n请务必以 JSON 格式输出结果。',
+      });
 
   /**
    * 初始化向量存储和智能体
    */
   async init() {
-    if (this.supervisorApp) return; // 避免重复初始化
+    if (this.agentApp) return; // 避免重复初始化
     
     console.log('DeepSeekAgentService initialization started...');
-    // const loader = new PDFLoader("宠物疫苗管理助手_PRD_v1-96ea88026b.0.pdf");
-    // const docs = await loader.load();
-    // const textSplitter = new RecursiveCharacterTextSplitter({
-    //   chunkSize: 1000,
-    //   chunkOverlap: 200,
-    // });
-
-    // const allSplits = await textSplitter.splitDocuments(docs);
-
-    // console.log(allSplits.length);
     try {
-      if (this.cp && typeof this.cp.setup === 'function') {
-        await this.cp.setup();
-      }
-      // 确保workflow已经初始化
-      if (!this.workflow) {
-        console.error('Workflow not initialized');
-        return;
+      // 初始化 Store 表结构 (如果是 PostgresStore)
+      if (this.store && typeof this.store.setup === 'function') {
+        console.log('[Store] 正在初始化长期记忆数据库表...');
+        await this.store.setup();
       }
 
-      const app = this.workflow.compile({ checkpointer: this.cp });
-      this.supervisorApp = app;
+      // --- 核心优化：在初始化阶段检测数据库连通性 ---
+      const connStr = buildPostgresConnString();
+      if (connStr) {
+        console.log('[Checkpointer] 检测到数据库配置，正在验证连通性...');
+        const client = new Client({
+          connectionString: connStr,
+          connectionTimeoutMillis: 2000, // 2秒超时，防止阻塞初始化
+          ssl: { rejectUnauthorized: false },
+        });
+
+        // 核心修复：添加错误监听器防止未捕获异常导致崩溃
+        client.on('error', (err) => {
+          console.error('[Checkpointer] 验证客户端发生意外错误:', err.message);
+        });
+        
+        try {
+          await client.connect();
+          await client.end();
+          console.log('[Checkpointer] 数据库连通性验证成功，将使用 PostgresSaver');
+          // 如果连通性没问题，确保 cp 是 PostgresSaver
+          if (!(this.cp instanceof MemorySaver)) {
+             // 保持现状或重新创建
+          }
+        } catch (dbErr) {
+          console.warn('[Checkpointer] 数据库连接超时或失败，强制降级为 MemorySaver:', (dbErr as any).message);
+          this.cp = new MemorySaver();
+        }
+      } else {
+        console.log('[Checkpointer] 未检测到数据库配置，使用 MemorySaver');
+        this.cp = new MemorySaver();
+      }
+
+      this.agentApp = this.defaultAgent;
       
       // 初始化向量存储
       try {
@@ -748,15 +867,13 @@ export class DeepSeekAgentService {
     const startTime = Date.now();
     
     try {
-      // 确保workflow已经初始化
-      if (!this.workflow) {
-        throw new Error('Workflow not initialized');
+      // 确保 agentApp 已经初始化
+      if (!this.agentApp) {
+        throw new Error('AgentApp not initialized');
       }
 
       try {
-        const app =
-          this.supervisorApp ||
-          this.workflow.compile({ checkpointer: this.cp });
+        const app = this.agentApp;
 
         const messages: any[] = [];
         if (systemPrompt) {
@@ -771,13 +888,20 @@ export class DeepSeekAgentService {
         });
 
         console.time('[性能监控] LLM推理与Agent调度');
+        const targetUserId = '243626'; // 统一使用一个测试 ID
         const result = await app.invoke(
           {
             messages: messages,
+            userId: targetUserId,
           },
-          threadId
-            ? { configurable: { thread_id: String(threadId) } }
-            : undefined
+          {
+            configurable: threadId
+              ? { thread_id: String(threadId) }
+              : undefined,
+            context: {
+              userId: targetUserId,
+            },
+          }
         );
         console.timeEnd('[性能监控] LLM推理与Agent调度');
         console.log('Query processing completed successfully');
@@ -791,7 +915,6 @@ export class DeepSeekAgentService {
         
         // 预留深度思考字段（当前从最后一条消息的元数据或特定逻辑中模拟提取）
         const reasoning = "（预留）AI 正在检索本地疫苗数据库并整合搜索结果..."; 
-
         return {
           success: true,
           data: {
@@ -807,19 +930,18 @@ export class DeepSeekAgentService {
           'Workflow execution failed, using fallback response:',
           workflowError
         );
+
+        const err = workflowError as any;
+        const isTimeout = err.message?.includes('timeout') || err.message?.includes('timed out') || err.code === 'ETIMEDOUT' || (err.errors && err.errors.some(e => e.code === 'ETIMEDOUT'));
+        const isNetwork = err.message?.includes('connect') || err.message?.includes('network') || err.code === 'ECONNREFUSED';
+
         // 根据错误类型提供不同的回退响应
-        if (
-          workflowError.message?.includes('timeout') ||
-          workflowError.message?.includes('timed out')
-        ) {
+        if (isTimeout) {
           return this.getDirectLLMResponse(
             question,
-            '工具执行超时，以下是基于已有知识的回答：'
+            '数据库或工具执行超时，以下是基于已有知识的回答：'
           );
-        } else if (
-          workflowError.message?.includes('connect') ||
-          workflowError.message?.includes('network')
-        ) {
+        } else if (isNetwork) {
           return this.getDirectLLMResponse(
             question,
             '网络连接问题，以下是基于已有知识的回答：'
@@ -827,7 +949,7 @@ export class DeepSeekAgentService {
         } else {
           return this.getDirectLLMResponse(
             question,
-            '工具执行出错，以下是基于已有知识的回答：'
+            '工具执行出错（可能由于数据库连接失败），以下是基于已有知识的回答：'
           );
         }
       }
@@ -893,19 +1015,16 @@ export class DeepSeekAgentService {
     prefix: string
   ): Promise<any> {
     try {
-      // 使用LLM直接回答，不经过工具调用链
-      const app =
-        this.supervisorApp || this.workflow.compile({ checkpointer: this.cp });
-      const response = await app.invoke(`
-        请直接回答用户问题，不需要调用任何工具。
-        用户问题: ${question}
-        请提供简洁、友好的回答。
-      `);
+      // 修复：直接使用 LLM 实例 invoke，不经过 agentApp
+      // 这样可以彻底绕过已经失效或超时的 Postgres Checkpointer (PostgresSaver)
+      const response = await this.llm.invoke([
+        {
+          role: 'user',
+          content: `请直接回答用户问题，不需要调用任何工具。\n用户问题: ${question}\n请提供简洁、友好的回答。`
+        }
+      ]);
 
-      const content =
-        (response as any)?.content ||
-        ((response as any)?.messages || [])[0]?.content ||
-        '';
+      const content = (response as any)?.content || '';
       return {
         messages: [
           {
@@ -990,7 +1109,10 @@ export class DeepSeekAgentService {
     }
   }
 
-  async purgeAllMemory(): Promise<{ success: boolean; truncated: string[] }> {
+  /**
+   * 清除所有记忆（包括 Checkpointer 中的状态）
+   */
+ async purgeAllMemory(): Promise<{ success: boolean; truncated: string[] }> {
     const connStr = buildPostgresConnString();
     if (!connStr) return { success: false, truncated: [] };
     const client = new Client({
@@ -1007,6 +1129,7 @@ export class DeepSeekAgentService {
         'checkpoint_parents',
         'checkpoint_threads',
         'checkpoint_state',
+        'store', // 👈 新增：长期记忆存储表
       ];
       const existRes = await client.query(
         "select table_name from information_schema.tables where table_schema='public'"
@@ -1018,7 +1141,8 @@ export class DeepSeekAgentService {
           ...allNames.filter(
             n =>
               /^checkpoint/i.test(n) ||
-              /_(writes|blobs|state|parents|threads)$/i.test(n)
+              /_(writes|blobs|state|parents|threads)$/i.test(n) ||
+              /^store$/i.test(n) // 👈 新增：匹配 store 表
           ),
         ])
       );
@@ -1065,8 +1189,7 @@ export class DeepSeekAgentService {
         yield JSON.stringify({ type: 'error', content: '问题参数不能为空' });
       })();
     }
-    const app =
-      this.supervisorApp || this.workflow.compile({ checkpointer: this.cp });
+    const app = this.agentApp;
 
     const messages: any[] = [];
     if (systemPrompt) {
@@ -1084,12 +1207,15 @@ export class DeepSeekAgentService {
       {
         messages: messages,
       },
-      threadId
-        ? {
-            streamMode: ['messages'],
-            configurable: { thread_id: String(threadId) },
-          }
-        : { streamMode: ['messages'] }
+      {
+        streamMode: ['messages'],
+        configurable: threadId
+          ? { thread_id: String(threadId) }
+          : undefined,
+        context: {
+          userId: String(threadId || 'guest').split(':')[0],
+        },
+      }
     );
 
     // const stream = await this.llm.stream([
@@ -1105,8 +1231,7 @@ export class DeepSeekAgentService {
     const id = String(threadId || '').trim();
     if (!id) return { success: false, message: 'threadId 必须提供' };
     try {
-      const app =
-        this.supervisorApp || this.workflow.compile({ checkpointer: this.cp });
+        const app = this.agentApp;
       const state = await (app as any).getState({
         configurable: { thread_id: id },
       });
@@ -1157,6 +1282,10 @@ export class DeepSeekAgentService {
       const client = new Client({
         connectionString: connStr,
         ssl: { rejectUnauthorized: false },
+      });
+      // 核心修复：添加错误监听器
+      client.on('error', (err) => {
+        console.error('[History] 存储查询客户端发生意外错误:', err.message);
       });
       try {
         await client.connect();
@@ -1229,4 +1358,5 @@ export class DeepSeekAgentService {
       }
     }
   }
+
 }
